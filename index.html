@@ -177,7 +177,7 @@ function summarize(rs) {
   const $ = id => document.getElementById(id);
   const SPEEDS = [1.5, 2.0, 2.5, 3.0, 4.0, 5.0];
   const S = { mode: 'desk', speedIdx: 1, ringIdx: 0, paused: false, results: [], last: null, rep: null,
-              wait: 1.0, after: 0, stickIdx: -1, p: null, floorY: 0, stickLen: 1.05, mountDist: 0.45, field: 0, calib: { idx: -1, samples: [], msg: '' }, scale: { pts: [], d: null } };
+              wait: 1.0, after: 0, stickIdx: -1, p: null, floorY: 0, stickLen: 1.05, mountDist: 0.45, eye: 1.6, field: 0, calib: { idx: -1, samples: [], msg: '' }, scale: { pts: [], d: null } };
   let dirty = true, inXR = false, xrSession = null, xrRef = null;
 
   // ---- tiny vector / matrix helpers (column-major 4x4, as WebGL and WebXR use) ----
@@ -354,14 +354,14 @@ function summarize(rs) {
       ['1. Tip on the floor. HOLD the trigger on the stick controller.', '2. Keep the tip planted, move the controller in a wide',
        '    circle (stick leaning like an umbrella) for ~4 s.', '3. Release the trigger.'].forEach((t, i) => g.fillText(t, 20, 150 + i * 30));
       g.font = '600 24px system-ui,sans-serif';
-      [['Stick length', Math.round(S.stickLen * 100) + ' cm'], ['Controller from grip end', Math.round(S.mountDist * 100) + ' cm']].forEach((f, i) => {
-        g.fillStyle = S.field === i ? '#34d399' : '#e6edf7'; g.fillText((S.field === i ? '> ' : '  ') + f[0] + ': ' + f[1], 20, 290 + i * 34); });
+      [['Stick length', Math.round(S.stickLen * 100) + ' cm'], ['Controller from grip end', Math.round(S.mountDist * 100) + ' cm'], ['Eye height (sitting ~120)', Math.round(S.eye * 100) + ' cm']].forEach((f, i) => {
+        g.fillStyle = S.field === i ? '#34d399' : '#e6edf7'; g.fillText((S.field === i ? '> ' : '  ') + f[0] + ': ' + f[1], 20, 285 + i * 34); });
       g.font = '18px system-ui,sans-serif'; g.fillStyle = '#8fa6c8';
-      g.fillText('A = +1 cm, B = -1 cm (either hand). Thumbstick click = other number.', 20, 372);
+      g.fillText('A = +1 cm, B = -1 cm (either hand). Thumbstick click = next number.', 20, 398);
       g.font = '22px system-ui,sans-serif'; g.fillStyle = S.calib.msg ? '#fbbf24' : '#8fa6c8';
-      g.fillText(S.calib.idx >= 0 ? 'Collecting... ' + S.calib.samples.length + ' samples' : (S.calib.msg || 'Waiting for trigger...'), 20, 415);
+      g.fillText(S.calib.idx >= 0 ? 'Collecting... ' + S.calib.samples.length + ' samples' : (S.calib.msg || 'Waiting for trigger...'), 20, 432);
       g.font = '17px system-ui,sans-serif'; g.fillStyle = '#8fa6c8';
-      g.fillText('Grip on the stick hand later = redo this.', 20, 455);
+      g.fillText('Hold either grip 1 s = exit VR.  Grip on the stick hand later = redo this.', 20, 462);
       return;
     }
     if (S.mode === 'scale') {
@@ -403,7 +403,7 @@ function summarize(rs) {
     g.font = '16px system-ui,sans-serif';
     if (inXR) {
       g.fillText('Other hand: A faster, B slower, trigger = ring type, click = pause.', 20, 438);
-      g.fillText('Stick hand: grip = recalibrate, thumbstick click = scale check.', 20, 460);
+      g.fillText('Stick hand: grip = recalibrate, thumbstick = scale check. Other hand: hold grip 1 s = EXIT' + (S.exitPct > 0 ? ' ' + Math.round(S.exitPct * 100) + '%' : ''), 20, 460);
     } else g.fillText('Mouse: move tip, click to stab. Up/Down speed, R ring, P pause.', 20, 450);
   }
 
@@ -493,17 +493,23 @@ function summarize(rs) {
     rebuildStick();
   }
   function vrStep(dt) {
+    const exitHand = S.mode === 'calib' ? (S.calib.idx < 0 ? 2 : -1) : 1 - S.stickIdx;
+    const gripHeld = exitHand === 2 ? (btn(0, 1) || btn(1, 1)) : exitHand >= 0 && btn(exitHand, 1);
+    exitHold = gripHeld ? exitHold + dt : 0; S.exitPct = Math.min(1, exitHold / 1.0);
+    if (gripHeld) dirty = true;
+    if (exitHold >= 1.0 && xrSession) { exitHold = 0; try { xrSession.end(); } catch (e) {} return; }
     if (S.mode === 'calib') {
       if (S.calib.idx < 0) {
         for (let i = 0; i < 2; i++) {
-          if (edge(i, 3)) { S.field = 1 - S.field; dirty = true; }
+          if (edge(i, 3)) { S.field = (S.field + 1) % 3; dirty = true; }
           for (const k of [4, 5]) {
             const held = btn(i, k); holdT[i][k] = held ? (holdT[i][k] || 0) + dt : 0;
             const fire = edge(i, k) || (held && holdT[i][k] > 0.5 && (holdT[i][k] % 0.12) < dt);
             if (fire) {
               const d = k === 4 ? 0.01 : -0.01;
               if (S.field === 0) S.stickLen = Math.max(0.6, Math.min(1.6, Math.round((S.stickLen + d) * 100) / 100));
-              else S.mountDist = Math.max(0.1, Math.round((S.mountDist + d) * 100) / 100);
+              else if (S.field === 1) S.mountDist = Math.max(0.1, Math.round((S.mountDist + d) * 100) / 100);
+              else { S.eye = Math.max(0.8, Math.min(2.0, Math.round((S.eye + d) * 100) / 100)); if (S.stickIdx < 0 && refKind === 'local') { S.floorY = head.y - S.eye; setFloor(S.floorY); } }
               S.mountDist = Math.min(S.mountDist, S.stickLen - 0.2); rebuildStick(); dirty = true;
             }
           }
@@ -597,6 +603,7 @@ function summarize(rs) {
     const pose = frame.getViewerPose(xrRef); if (!pose) return;
     const m = pose.transform.matrix, fx = -m[8], fz = -m[10], fl = Math.hypot(fx, fz);
     head.x = m[12]; head.y = m[13]; head.z = m[14]; if (fl > 0.3) head.f = [fx / fl, fz / fl];
+    if (refKind === 'local' && !floorGuessed) { floorGuessed = true; S.floorY = head.y - S.eye; setFloor(S.floorY); }
     const seen = [false, false]; let n = 0;
     for (const src of s.inputSources) {
       if (!src.gripSpace || !src.gamepad) continue;
@@ -611,6 +618,7 @@ function summarize(rs) {
     gl.bindFramebuffer(gl.FRAMEBUFFER, layer.framebuffer); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
     for (const v of pose.views) { const vp = layer.getViewport(v); gl.viewport(vp.x, vp.y, vp.width, vp.height); render(v.projectionMatrix, v.transform.inverse.matrix); }
   }
+  let refKind = '', floorGuessed = false, exitHold = 0;
   async function startVR() {
     let s = null; const errs = [];
     for (const opts of [{ optionalFeatures: ['local-floor', 'bounded-floor'] }, { optionalFeatures: ['local-floor'] }, {}]) {
@@ -619,7 +627,8 @@ function summarize(rs) {
     if (!s) throw new Error(errs.join(' | '));
     try { if (gl.makeXRCompatible) await gl.makeXRCompatible(); } catch (e) {}
     s.updateRenderState({ baseLayer: new XRWebGLLayer(s, gl) });
-    try { xrRef = await s.requestReferenceSpace('local-floor'); } catch (e) { xrRef = await s.requestReferenceSpace('local'); }
+    floorGuessed = false;
+    try { xrRef = await s.requestReferenceSpace('local-floor'); refKind = 'local-floor'; } catch (e) { xrRef = await s.requestReferenceSpace('local'); refKind = 'local'; }
     xrSession = s; lastX = 0;
     s.addEventListener('end', () => { xrSession = null; inXR = false; lastT = 0; requestAnimationFrame(deskLoop); });
     s.requestAnimationFrame(onXRFrame);
