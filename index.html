@@ -50,7 +50,7 @@ function solve(A, b) {
 // Pivot calibration. samples: [{R:[9 row-major], t:[3]}] of the controller pose while the
 // stick tip is held on one spot. Solves R*p + t = q for tip offset p (controller frame)
 // and pivot point q (world).
-function pivotCalibrate(samples) {
+function pivotCalibrate(samples, expected) {
   if (samples.length < 30) return { err: 'Too short - hold the trigger longer (about 4 s).' };
   const AtA = Array.from({ length: 6 }, () => new Array(6).fill(0));
   const Atb = new Array(6).fill(0);
@@ -65,21 +65,44 @@ function pivotCalibrate(samples) {
       }
     }
   }
-  const x = solve(AtA, Atb);
-  if (!x) return { err: 'Not enough movement - sweep the stick in a wide cone around the tip.' };
-  const p = x.slice(0, 3), q = x.slice(3, 6);
-  const len = Math.hypot(p[0], p[1], p[2]);
-  if (!(len > 0.15 && len < 2.0)) return { err: 'Result looks wrong (offset ' + (len * 100).toFixed(0) + ' cm). Keep the tip planted and tilt the stick in different directions.' };
-  let e = 0;
-  for (const s of samples) {
-    let d2 = 0;
-    for (let r = 0; r < 3; r++) {
-      const v = s.R[r * 3] * p[0] + s.R[r * 3 + 1] * p[1] + s.R[r * 3 + 2] * p[2] + s.t[r] - q[r];
-      d2 += v * v;
+  const meanErr = (p, q) => {
+    let e = 0;
+    for (const s of samples) {
+      let d2 = 0;
+      for (let r = 0; r < 3; r++) {
+        const v = s.R[r * 3] * p[0] + s.R[r * 3 + 1] * p[1] + s.R[r * 3 + 2] * p[2] + s.t[r] - q[r];
+        d2 += v * v;
+      }
+      e += Math.sqrt(d2);
     }
-    e += Math.sqrt(d2);
+    return 1000 * e / samples.length;
+  };
+  const x = solve(AtA, Atb);
+  let fitLen = null;
+  if (x) {
+    const p = x.slice(0, 3), q = x.slice(3, 6);
+    const len = Math.hypot(p[0], p[1], p[2]);
+    fitLen = len;
+    const ok = expected ? Math.abs(len - expected) <= 0.08 : (len > 0.15 && len < 2.0);
+    const fe = ok ? meanErr(p, q) : 0;
+    if (ok && (!expected || fe < 20)) return { p, q, len, err_mm: fe, source: 'fit' };
   }
-  return { p, q, len, err_mm: 1000 * e / samples.length };
+  if (!expected) {
+    if (!x) return { err: 'Not enough movement - sweep the stick in a wide cone around the tip.' };
+    return { err: 'Result looks wrong (offset ' + (fitLen * 100).toFixed(0) + ' cm). Keep the tip planted and tilt the stick in different directions.' };
+  }
+  // Fallback: trust the entered length. The stick axis is the direction in the controller frame
+  // that points straight down on average (the sweep is a cone around vertical).
+  const m = [0, 0, 0];
+  for (const s of samples) for (let c = 0; c < 3; c++) m[c] -= s.R[3 + c];
+  const ml = Math.hypot(m[0], m[1], m[2]) / samples.length;
+  if (ml < 0.6) return { err: 'Hold the stick roughly upright with the tip on the floor, then try again.' };
+  const u = [m[0] / (ml * samples.length), m[1] / (ml * samples.length), m[2] / (ml * samples.length)];
+  const l = Math.hypot(u[0], u[1], u[2]);
+  const p = [u[0] / l * expected, u[1] / l * expected, u[2] / l * expected];
+  const q = [0, 0, 0];
+  for (const s of samples) for (let r = 0; r < 3; r++) q[r] += (s.R[r * 3] * p[0] + s.R[r * 3 + 1] * p[1] + s.R[r * 3 + 2] * p[2] + s.t[r]) / samples.length;
+  return { p, q, len: expected, err_mm: meanErr(p, q), source: 'length', fitLen: fitLen };
 }
 
 // tip, ringC: [x,z]. travel: unit [x,z] direction the ring is moving (toward the player).
@@ -154,7 +177,7 @@ function summarize(rs) {
   const $ = id => document.getElementById(id);
   const SPEEDS = [1.5, 2.0, 2.5, 3.0, 4.0, 5.0];
   const S = { mode: 'desk', speedIdx: 1, ringIdx: 0, paused: false, results: [], last: null, rep: null,
-              wait: 1.0, after: 0, stickIdx: -1, p: null, floorY: 0, calib: { idx: -1, samples: [], msg: '' }, scale: { pts: [], d: null } };
+              wait: 1.0, after: 0, stickIdx: -1, p: null, floorY: 0, stickLen: 1.05, mountDist: 0.45, field: 0, calib: { idx: -1, samples: [], msg: '' }, scale: { pts: [], d: null } };
   let dirty = true, inXR = false, xrSession = null, xrRef = null;
 
   // ---- tiny vector / matrix helpers (column-major 4x4, as WebGL and WebXR use) ----
@@ -214,6 +237,21 @@ function summarize(rs) {
     face([-1, 0, 0], [-x, y1, -z], [-x, y1, z], [-x, y2, z], [-x, y2, -z]);
     face([0, 1, 0], [-x, y2, z], [x, y2, z], [x, y2, -z], [-x, y2, -z]);
     face([0, -1, 0], [-x, y1, -z], [x, y1, -z], [x, y1, z], [-x, y1, z]);
+    return mesh(pos, nor, uv, idx);
+  }
+  // Real stick: 19 x 27 mm shaft that tapers over the last 10 cm to a 15 x 27 mm tip. y = 0 is the tip.
+  function stickMesh(L) {
+    const ys = [0, 0.10, L], hx = [0.0075, 0.0095, 0.0095], z = 0.0135, pos = [], nor = [], uv = [], idx = [];
+    const face = (n, a, b, c, e) => { const i = pos.length / 3; [a, b, c, e].forEach(v => { pos.push(v[0], v[1], v[2]); nor.push(n[0], n[1], n[2]); uv.push(0, 0); }); idx.push(i, i + 1, i + 2, i, i + 2, i + 3); };
+    for (let k = 0; k < 2; k++) {
+      const y1 = ys[k], y2 = ys[k + 1], a = hx[k], b = hx[k + 1];
+      face([0, 0, 1], [-a, y1, z], [a, y1, z], [b, y2, z], [-b, y2, z]);
+      face([0, 0, -1], [a, y1, -z], [-a, y1, -z], [-b, y2, -z], [b, y2, -z]);
+      face([1, 0, 0], [a, y1, z], [a, y1, -z], [b, y2, -z], [b, y2, z]);
+      face([-1, 0, 0], [-a, y1, -z], [-a, y1, z], [-b, y2, z], [-b, y2, -z]);
+    }
+    face([0, 1, 0], [-hx[2], L, z], [hx[2], L, z], [hx[2], L, -z], [-hx[2], L, -z]);
+    face([0, -1, 0], [-hx[0], 0, -z], [hx[0], 0, -z], [hx[0], 0, z], [-hx[0], 0, z]);
     return mesh(pos, nor, uv, idx);
   }
   function torus(R, r, nu, nv) {
@@ -290,8 +328,9 @@ function summarize(rs) {
   buildRing();
   const pathMesh = mesh(new Array(12).fill(0), [0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0], new Array(8).fill(0), [0, 1, 2, 0, 2, 3]);
   const pathItem = add(pathMesh, { color: [0.23, 0.35, 0.6, 1], vis: false });
-  const stickItem = add(box(0.016, 1, 0.016, 0), { color: [0.8, 0.84, 0.88, 1], vis: false });
-  const tipItem = add(sphere(0.009, 8, 6), { color: [1, 0.82, 0.25, 1], vis: false });
+  const stickItem = add(stickMesh(S.stickLen), { color: [0.8, 0.84, 0.88, 1], vis: false });
+  const rebuildStick = () => { stickItem.mesh = stickMesh(S.stickLen); };
+  const tipItem = add(sphere(0.006, 8, 6), { color: [1, 0.82, 0.25, 1], vis: false });
   const pc = document.createElement('canvas'); pc.width = 640; pc.height = 480;
   const pg = pc.getContext('2d'), ptex = makeTex(pc);
   const panelItem = add(quad(0.9, 0.675), { mode: 2, tex: ptex });
@@ -312,12 +351,17 @@ function summarize(rs) {
     g.fillStyle = '#e6edf7';
     if (S.mode === 'calib') {
       g.font = '600 30px system-ui,sans-serif'; g.fillText('Calibrate the stick', 20, 110); g.font = '22px system-ui,sans-serif';
-      ['1. Put the stick tip on the floor.', "2. Press and HOLD the trigger on the stick's controller.", '3. Keep the tip planted, tilt the stick round',
-       '    in a wide cone for about 4 seconds.', '4. Release the trigger.'].forEach((t, i) => g.fillText(t, 20, 160 + i * 34));
-      g.fillStyle = S.calib.msg ? '#fbbf24' : '#8fa6c8';
-      g.fillText(S.calib.idx >= 0 ? 'Collecting... ' + S.calib.samples.length + ' samples' : (S.calib.msg || 'Waiting for trigger...'), 20, 370);
+      ['1. Tip on the floor. HOLD the trigger on the stick controller.', '2. Keep the tip planted, move the controller in a wide',
+       '    circle (stick leaning like an umbrella) for ~4 s.', '3. Release the trigger.'].forEach((t, i) => g.fillText(t, 20, 150 + i * 30));
+      g.font = '600 24px system-ui,sans-serif';
+      [['Stick length', Math.round(S.stickLen * 100) + ' cm'], ['Controller from grip end', Math.round(S.mountDist * 100) + ' cm']].forEach((f, i) => {
+        g.fillStyle = S.field === i ? '#34d399' : '#e6edf7'; g.fillText((S.field === i ? '> ' : '  ') + f[0] + ': ' + f[1], 20, 290 + i * 34); });
+      g.font = '18px system-ui,sans-serif'; g.fillStyle = '#8fa6c8';
+      g.fillText('A = +1 cm, B = -1 cm (either hand). Thumbstick click = other number.', 20, 372);
+      g.font = '22px system-ui,sans-serif'; g.fillStyle = S.calib.msg ? '#fbbf24' : '#8fa6c8';
+      g.fillText(S.calib.idx >= 0 ? 'Collecting... ' + S.calib.samples.length + ' samples' : (S.calib.msg || 'Waiting for trigger...'), 20, 415);
       g.font = '17px system-ui,sans-serif'; g.fillStyle = '#8fa6c8';
-      g.fillText('Mount the controller on the stick first. Squeeze grip on the stick later to redo this.', 20, 450);
+      g.fillText('Grip on the stick hand later = redo this.', 20, 455);
       return;
     }
     if (S.mode === 'scale') {
@@ -387,7 +431,7 @@ function summarize(rs) {
     try { const s = ctrls[i] && ctrls[i].userData.src, h = s && s.gamepad && s.gamepad.hapticActuators && s.gamepad.hapticActuators[0];
       if (h && h.pulse) h.pulse(a, ms); } catch (e) {}
   }
-  const prevB = [[], []];
+  const prevB = [[], []], holdT = [{}, {}];
   function btn(i, k) { const s = ctrls[i].userData.src, gp = s && s.gamepad; return !!(gp && gp.buttons[k] && gp.buttons[k].pressed); }
   function edge(i, k) { return btn(i, k) && !prevB[i][k]; }
 
@@ -436,18 +480,35 @@ function summarize(rs) {
     tipItem.vis = stickItem.vis = true;
     tipItem.model = trans(t.x, t.y, t.z); tipItem.color = t.h <= CONTACT_H ? [0.2, 0.83, 0.6, 1] : [1, 0.82, 0.25, 1];
     const y = t.up, c = cross(y, [0, 0, 1]), x = Math.hypot(c[0], c[1], c[2]) > 1e-3 ? norm(c) : [1, 0, 0], z = cross(x, y);
-    stickItem.model = mul(basis(x, y, z, [t.x, t.y, t.z]), scl(1, Math.hypot(t.top[0] - t.x, t.top[1] - t.y, t.top[2] - t.z), 1));
+    stickItem.model = basis(x, y, z, [t.x, t.y, t.z]);
   }
   function finishCalib(i) {
-    const r = pivotCalibrate(S.calib.samples); S.calib.idx = -1; dirty = true;
+    const r = pivotCalibrate(S.calib.samples, S.stickLen - S.mountDist); S.calib.idx = -1; dirty = true;
     if (r.err) { S.calib.msg = r.err; return; }
     S.stickIdx = i; S.p = r.p; S.floorY = r.q[1]; setFloor(S.floorY);
     S.mode = 'run'; S.rep = null; S.wait = 1.5; S.calib.msg = '';
     beep(660, 120); buzz(i, 0.6, 100);
-    $('msg').textContent = 'Calibrated. Tip offset ' + (r.len * 100).toFixed(0) + ' cm, fit error ' + r.err_mm.toFixed(1) + ' mm.';
+    $('msg').textContent = r.source === 'fit' ? 'Calibrated. Tip offset ' + (r.len * 100).toFixed(0) + ' cm, fit error ' + r.err_mm.toFixed(1) + ' mm.'
+      : 'Calibrated using your stick length (' + (r.len * 100).toFixed(0) + ' cm to the tip). The sweep measured ' + (r.fitLen ? (r.fitLen * 100).toFixed(0) + ' cm' : 'nothing usable') + '.';
+    rebuildStick();
   }
   function vrStep(dt) {
     if (S.mode === 'calib') {
+      if (S.calib.idx < 0) {
+        for (let i = 0; i < 2; i++) {
+          if (edge(i, 3)) { S.field = 1 - S.field; dirty = true; }
+          for (const k of [4, 5]) {
+            const held = btn(i, k); holdT[i][k] = held ? (holdT[i][k] || 0) + dt : 0;
+            const fire = edge(i, k) || (held && holdT[i][k] > 0.5 && (holdT[i][k] % 0.12) < dt);
+            if (fire) {
+              const d = k === 4 ? 0.01 : -0.01;
+              if (S.field === 0) S.stickLen = Math.max(0.6, Math.min(1.6, Math.round((S.stickLen + d) * 100) / 100));
+              else S.mountDist = Math.max(0.1, Math.round((S.mountDist + d) * 100) / 100);
+              S.mountDist = Math.min(S.mountDist, S.stickLen - 0.2); rebuildStick(); dirty = true;
+            }
+          }
+        }
+      }
       for (let i = 0; i < 2; i++) {
         const down = btn(i, 0);
         if (down && S.calib.idx < 0) { S.calib.idx = i; S.calib.samples = []; S.calib.msg = ''; }
