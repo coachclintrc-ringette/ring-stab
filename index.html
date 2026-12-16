@@ -14,7 +14,7 @@ html,body{margin:0;height:100%;background:#0b1220;color:#e6edf7;font-family:syst
 </style>
 </head>
 <body>
-<div id="ui"><button id="enter" disabled>Checking VR...</button><div id="msg"></div></div>
+<div id="ui"><button id="enter" disabled>Checking VR...</button> <button id="enterar" disabled style="margin-left:14px">Passthrough check</button><div id="msg"></div></div>
 <script id="core">
 // ---- Ring + tip geometry (metres) ----
 const HALF_TIP = 0.0135;      // stick tip is ~15 x 27 mm: use half the long side (conservative)
@@ -177,7 +177,7 @@ function summarize(rs) {
   const $ = id => document.getElementById(id);
   const SPEEDS = [1.5, 2.0, 2.5, 3.0, 4.0, 5.0];
   const S = { mode: 'desk', speedIdx: 1, ringIdx: 0, paused: false, results: [], last: null, rep: null,
-              wait: 1.0, after: 0, stickIdx: -1, p: null, floorY: 0, stickLen: 1.05, mountDist: 0.45, eye: 1.6, field: 0, calib: { idx: -1, samples: [], msg: '' }, scale: { pts: [], d: null } };
+              wait: 1.0, after: 0, stickIdx: -1, p: null, floorY: 0, drill: 'pass', tres: [], tgtTime: 1.5, tgt: { st: 'off', act: -1, last: -1, left: 0, el: 0, wait: 0, after: 0, prevH: null, prevX: 0, prevZ: 0, pos: [], base: [0, 0], travel: [0, 1], laid: false }, ar: false, xpos: [0, -0.7], stickLen: 1.05, mountDist: 0.45, eye: 1.6, field: 0, calib: { idx: -1, samples: [], msg: '' }, scale: { pts: [], d: null } };
   let dirty = true, inXR = false, xrSession = null, xrRef = null;
 
   // ---- tiny vector / matrix helpers (column-major 4x4, as WebGL and WebXR use) ----
@@ -286,7 +286,7 @@ function summarize(rs) {
   function render(proj, view) {
     gl.useProgram(P); gl.uniformMatrix4fv(U.uProj, false, proj); gl.uniformMatrix4fv(U.uView, false, view); gl.uniform1i(U.uTex, 0);
     for (const it of items) {
-      if (!it.vis) continue;
+      if (!it.vis || (it.rink && S.ar)) continue;
       gl.uniformMatrix4fv(U.uModel, false, it.rink ? mul(trans(0, rinkY, 0), it.model) : it.model);
       gl.uniform4fv(U.uColor, it.color); gl.uniform1i(U.uMode, it.mode);
       if (it.tex) { gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, it.tex); }
@@ -319,27 +319,37 @@ function summarize(rs) {
   })();
 
   // ---- ring, path, stick, tip, panel ----
-  let ringItem = null;
+  let ringItem = null; const tItems = [];
   function buildRing() {
     const r = RINGS[S.ringIdx], tube = (r.outer - r.inner) / 4, major = (r.outer + r.inner) / 4, m = torus(major, tube, 40, 14);
     if (!ringItem) ringItem = add(m, { color: [0.18, 0.49, 0.96, 1], mode: 1, vis: false }); else ringItem.mesh = m;
-    ringItem.tube = tube;
+    ringItem.tube = tube; tItems.forEach(it => { it.mesh = m; it.tube = tube; });
   }
   buildRing();
+  const T_IDLE = [0.18, 0.49, 0.96, 1], T_LIT = [0.2, 0.95, 0.35, 1], T_BAD = [0.95, 0.25, 0.25, 1];
+  for (let i = 0; i < 5; i++) { const it = add(ringItem.mesh, { color: T_IDLE, mode: 1, vis: false }); it.tube = ringItem.tube; tItems.push(it); }
+  const barItem = add(box(1, 0.004, 0.018, 0), { color: T_LIT, vis: false });
   const pathMesh = mesh(new Array(12).fill(0), [0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0], new Array(8).fill(0), [0, 1, 2, 0, 2, 3]);
   const pathItem = add(pathMesh, { color: [0.23, 0.35, 0.6, 1], vis: false });
-  const stickItem = add(stickMesh(S.stickLen), { color: [0.8, 0.84, 0.88, 1], vis: false });
+  const stickItem = add(stickMesh(S.stickLen), { color: [0.03, 0.03, 0.035, 1], vis: false });
   const rebuildStick = () => { stickItem.mesh = stickMesh(S.stickLen); };
-  const tipItem = add(sphere(0.006, 8, 6), { color: [1, 0.82, 0.25, 1], vis: false });
+  const tipItem = add(sphere(0.006, 8, 6), { color: [0.2, 0.83, 0.6, 1], vis: false });
+  const tipCap = add(box(0.0175, 0.03, 0.0274, 0), { color: [0.2, 0.83, 0.6, 1], vis: false });
+  const xMesh = box(0.2, 0.004, 0.018, 0);
+  const xItems = [1, -1].map(sg => add(xMesh, { color: [1, 0.9, 0.1, 1], vis: false }));
+  function placeX() {
+    const c = Math.SQRT1_2, y = (S.floorY || 0) + 0.002;
+    [1, -1].forEach((sg, k) => { const xv = [c, 0, sg * c]; xItems[k].model = basis(xv, [0, 1, 0], cross(xv, [0, 1, 0]), [S.xpos[0], y, S.xpos[1]]); });
+  }
   const pc = document.createElement('canvas'); pc.width = 640; pc.height = 480;
   const pg = pc.getContext('2d'), ptex = makeTex(pc);
   const panelItem = add(quad(0.9, 0.675), { mode: 2, tex: ptex });
 
-  const COLORS = { good: '#34d399', flat: '#fbbf24', early: '#fb923c', late: '#fb923c', left: '#f87171', right: '#f87171', miss: '#f87171' };
+  const COLORS = { good: '#34d399', flat: '#fbbf24', early: '#fb923c', late: '#fb923c', left: '#f87171', right: '#f87171', miss: '#f87171', wrong: '#f87171', timeout: '#f87171' };
   const TITLES = { good: 'GOOD STAB', flat: 'TIP IN - STICK TOO FLAT', early: 'TOO EARLY', late: 'TOO LATE',
-                   left: 'TOO FAR LEFT', right: 'TOO FAR RIGHT', miss: 'NO STAB - RING PASSED' };
+                   left: 'TOO FAR LEFT', right: 'TOO FAR RIGHT', miss: 'NO STAB - RING PASSED', wrong: 'WRONG RING', timeout: "TIME'S UP" };
   const SUBS = { early: 'Ring hit your stick. Wait a touch longer.', late: 'Ring was already past. Stab sooner.',
-                 flat: 'Shaft would clip the ring. Stand the stick up more.', miss: 'No floor contact as the ring went by.' };
+                 flat: 'Shaft would clip the ring. Stand the stick up more.', miss: 'No floor contact as the ring went by.', wrong: 'Stab the ring that lights up.', timeout: 'Too slow. Stab the lit ring before the time runs out.' };
   const mm = v => Math.round(v * 1000);
 
   function drawPanel() {
@@ -347,12 +357,13 @@ function summarize(rs) {
     g.fillStyle = '#0f1b2e'; g.fillRect(0, 0, 640, 480);
     g.fillStyle = '#8fa6c8'; g.font = '600 20px system-ui,sans-serif'; g.fillText('RING STAB TRAINER', 20, 30);
     g.font = '18px system-ui,sans-serif';
-    g.fillText(SPEEDS[S.speedIdx].toFixed(1) + ' m/s  |  ' + ring.name + '  |  hole ' + mm(ring.inner) + ' mm' + (S.paused ? '  |  PAUSED' : ''), 20, 56);
+    g.fillText((S.drill === 'target' ? '5 rings  |  ' + S.tgtTime.toFixed(2) + ' s each' : SPEEDS[S.speedIdx].toFixed(1) + ' m/s') + '  |  ' + ring.name + '  |  hole ' + mm(ring.inner) + ' mm' + (S.paused ? '  |  PAUSED' : ''), 20, 56);
     g.fillStyle = '#e6edf7';
     if (S.mode === 'calib') {
       g.font = '600 30px system-ui,sans-serif'; g.fillText('Calibrate the stick', 20, 110); g.font = '22px system-ui,sans-serif';
-      ['1. Tip on the floor. HOLD the trigger on the stick controller.', '2. Keep the tip planted, move the controller in a wide',
-       '    circle (stick leaning like an umbrella) for ~4 s.', '3. Release the trigger.'].forEach((t, i) => g.fillText(t, 20, 150 + i * 30));
+      (S.ar ? ['1. Put the real tip on the yellow X on the floor.', '2. HOLD the trigger on the stick controller ~2 s.', '    Keep the tip on the X.', '3. Release the trigger.']
+        : ['1. Tip on the floor. HOLD the trigger on the stick controller.', '2. Keep the tip planted, move the controller in a wide',
+       '    circle (stick leaning like an umbrella) for ~4 s.', '3. Release the trigger.']).forEach((t, i) => g.fillText(t, 20, 150 + i * 30));
       g.font = '600 24px system-ui,sans-serif';
       [['Stick length', Math.round(S.stickLen * 100) + ' cm'], ['Controller from grip end', Math.round(S.mountDist * 100) + ' cm'], ['Eye height (sitting ~120)', Math.round(S.eye * 100) + ' cm']].forEach((f, i) => {
         g.fillStyle = S.field === i ? '#34d399' : '#e6edf7'; g.fillText((S.field === i ? '> ' : '  ') + f[0] + ': ' + f[1], 20, 285 + i * 34); });
@@ -364,6 +375,17 @@ function summarize(rs) {
       g.fillText('Hold either grip 1 s = exit VR.  Grip on the stick hand later = redo this.', 20, 462);
       return;
     }
+    if (S.mode === 'check') {
+      g.font = '600 30px system-ui,sans-serif'; g.fillText('Passthrough check', 20, 110); g.font = '22px system-ui,sans-serif';
+      ['The cyan line is where the page thinks your stick is.', 'The red dot is where it thinks the tip is.', 'Compare with your real stick and tip.',
+       'A / B on the stick hand: trim tip +/- 2 mm.', 'Tip on the X: red dot should sit on the X.'].forEach((t, i) => g.fillText(t, 20, 160 + i * 34));
+      g.fillStyle = '#34d399'; g.font = '600 24px system-ui,sans-serif';
+      g.fillText('Trim ' + (S.trim >= 0 ? '+' : '') + Math.round(S.trim * 1000) + ' mm   tip height ' + (S.tipH === undefined ? '-' : Math.round(S.tipH * 1000) + ' mm'), 20, 360);
+      g.fillText('Distance from X: ' + (S.xDist === undefined || S.tipH > 0.04 ? '-' : Math.round(S.xDist * 1000) + ' mm'), 20, 396);
+      g.font = '17px system-ui,sans-serif'; g.fillStyle = '#8fa6c8';
+      g.fillText('Stick hand grip = redo.  Other hand: hold grip 1 s = exit.', 20, 450);
+      return;
+    }
     if (S.mode === 'scale') {
       g.font = '600 30px system-ui,sans-serif'; g.fillText('Scale check', 20, 110); g.font = '22px system-ui,sans-serif';
       ['Mark two points on the floor exactly 1.000 m apart.', 'Touch the tip to point A, pull the trigger.', 'Then point B, pull the trigger.',
@@ -372,18 +394,20 @@ function summarize(rs) {
       g.fillText(sc.d !== null ? 'Measured ' + Math.round(sc.d * 1000) + ' mm' : (sc.pts.length ? 'Point A saved. Now point B.' : 'Waiting for point A...'), 20, 370);
       return;
     }
-    const r = S.last;
+    const r = S.last, tgtMode = S.drill === 'target', TT = tgtMode ? Object.assign({}, TITLES, { early: 'SHORT OF THE RING', late: 'PAST THE RING' }) : TITLES;
+    if (tgtMode && S.tgt.st === 'live') { g.fillStyle = S.tgt.left > S.tgtTime * 0.4 ? '#34d399' : S.tgt.left > S.tgtTime * 0.2 ? '#fbbf24' : '#f87171'; g.font = '700 40px system-ui,sans-serif'; g.fillText(Math.max(0, S.tgt.left).toFixed(1) + ' s', 460, 110); }
     if (r) {
-      g.fillStyle = COLORS[r.code]; g.font = '700 34px system-ui,sans-serif'; g.fillText(TITLES[r.code], 20, 110);
+      g.fillStyle = COLORS[r.code]; g.font = '700 34px system-ui,sans-serif'; g.fillText(TT[r.code], 20, 110);
       g.fillStyle = '#e6edf7'; g.font = '20px system-ui,sans-serif';
       if (SUBS[r.code]) g.fillText(SUBS[r.code], 20, 140);
       if (r.dist !== undefined) {
         g.fillText('Tip ' + mm(r.dist) + ' mm from centre (limit ' + mm(r.tol) + ')', 20, 180);
-        g.fillText('Timing: ' + mm(Math.abs(r.along)) + ' mm ' + (r.along > 0 ? 'early' : 'late'), 20, 210);
+        g.fillText(r.kind === 'target' ? 'Position: ' + mm(Math.abs(r.along)) + ' mm ' + (r.along > 0 ? 'short' : 'past') : 'Timing: ' + mm(Math.abs(r.along)) + ' mm ' + (r.along > 0 ? 'early' : 'late'), 20, 210);
         g.fillText('Side: ' + mm(Math.abs(r.side)) + ' mm ' + (r.side > 0 ? 'right' : 'left'), 20, 240);
         g.fillText('Stick lean: ' + Math.round(r.leanDeg) + ' deg from vertical', 20, 270);
       }
-      g.fillText('Tip-to-ring gap, last 0.5 s: ' + (r.follow * 100).toFixed(1) + ' cm', 20, 300);
+      if (r.kind === 'target') g.fillText('Time to stab: ' + r.rt.toFixed(2) + ' s', 20, 300);
+      else g.fillText('Tip-to-ring gap, last 0.5 s: ' + (r.follow * 100).toFixed(1) + ' cm', 20, 300);
       if (r.dist !== undefined) {
         const cx = 500, cy = 215, s = 95 / (ring.inner / 2);
         g.fillStyle = '#1d3a6b'; g.beginPath(); g.arc(cx, cy, ring.outer / 2 * s, 0, 7); g.fill();
@@ -391,20 +415,31 @@ function summarize(rs) {
         g.strokeStyle = '#34d399'; g.setLineDash([5, 5]); g.beginPath(); g.arc(cx, cy, r.tol * s, 0, 7); g.stroke(); g.setLineDash([]);
         g.fillStyle = COLORS[r.code]; g.beginPath(); g.arc(cx + r.side * s, cy + r.along * s, Math.max(4, HALF_TIP * s), 0, 7); g.fill();
         g.fillStyle = '#8fa6c8'; g.font = '15px system-ui,sans-serif';
-        g.fillText('ring moves down, toward you', cx - 95, cy + 160); g.fillText('late', cx - 14, cy - 125); g.fillText('early', cx - 18, cy + 142);
+        if (r.kind === 'target') { g.fillText('toward you', cx - 30, cy + 160); g.fillText('past', cx - 14, cy - 125); g.fillText('short', cx - 18, cy + 142); } else { g.fillText('ring moves down, toward you', cx - 95, cy + 160); g.fillText('late', cx - 14, cy - 125); g.fillText('early', cx - 18, cy + 142); }
       }
-    } else { g.font = '26px system-ui,sans-serif'; g.fillText('Ready. Ring incoming...', 20, 120); }
-    const st = summarize(S.results);
+    } else { g.font = '26px system-ui,sans-serif'; g.fillText(tgtMode ? 'Stab the ring that lights up.' : 'Ready. Ring incoming...', 20, 120); }
+    const arr = tgtMode ? S.tres : S.results, st = summarize(arr);
+    let cur = 0, best = 0, run = 0; arr.forEach(x => { run = x.good ? run + 1 : 0; if (run > best) best = run; }); cur = run;
     g.fillStyle = '#8fa6c8'; g.font = '19px system-ui,sans-serif';
     if (st.n) {
-      g.fillText(st.n + ' reps  |  ' + st.good + ' good (' + st.pct + '%)' + (st.avgD !== null ? '  |  avg miss ' + mm(st.avgD) + ' mm' : ''), 20, 370);
-      if (st.bias !== null) g.fillText('Timing bias ' + mm(Math.abs(st.bias)) + ' mm ' + (st.bias > 0 ? 'early' : 'late') + '  |  follow gap ' + (st.fol * 100).toFixed(1) + ' cm', 20, 398);
+      g.fillText(st.n + ' reps  |  ' + st.good + ' good (' + st.pct + '%)  |  streak ' + cur + ' (best ' + best + ')', 20, 370);
+      if (tgtMode) {
+        const gr = arr.filter(x => x.good && x.rt !== undefined), ar = gr.length ? gr.reduce((q, x) => q + x.rt, 0) / gr.length : null;
+        g.fillText((ar !== null ? 'avg time to stab ' + ar.toFixed(2) + ' s' : 'no good stabs yet') + (st.avgD !== null ? '  |  avg miss ' + mm(st.avgD) + ' mm' : ''), 20, 398);
+      } else {
+        const tm = arr.filter(x => x.along !== undefined && x.speed > 0), ms = tm.length ? tm.reduce((q, x) => q + Math.abs(x.along) / x.speed * 1000, 0) / tm.length : null,
+              bi = tm.length ? tm.reduce((q, x) => q + x.along / x.speed * 1000, 0) / tm.length : null;
+        g.fillText((ms !== null ? 'avg timing off ' + Math.round(ms) + ' ms (' + (Math.abs(bi) < 1 ? 'balanced' : Math.round(Math.abs(bi)) + ' ms ' + (bi > 0 ? 'early' : 'late') + ' on average') + ')' : '') + (st.avgD !== null ? '  |  avg miss ' + mm(st.avgD) + ' mm' : ''), 20, 398);
+      }
     }
     g.font = '16px system-ui,sans-serif';
     if (inXR) {
-      g.fillText('Other hand: A faster, B slower, trigger = ring type, click = pause.', 20, 438);
-      g.fillText('Stick hand: grip = recalibrate, thumbstick = scale check. Other hand: hold grip 1 s = EXIT' + (S.exitPct > 0 ? ' ' + Math.round(S.exitPct * 100) + '%' : ''), 20, 460);
-    } else g.fillText('Mouse: move tip, click to stab. Up/Down speed, R ring, P pause.', 20, 450);
+      g.fillText(tgtMode ? 'Other hand: A less time, B more time, trigger = ring type, click = pause.' : 'Other hand: A faster, B slower, trigger = ring type, click = pause.', 20, 422);
+      g.fillStyle = '#34d399'; g.font = '18px system-ui,sans-serif';
+      g.fillText('Tip trim ' + (S.trim * 1000 >= 0 ? '+' : '') + Math.round(S.trim * 1000) + ' mm  |  tip height ' + (S.tipH === undefined ? '-' : Math.round(S.tipH * 1000) + ' mm') + '  |  floor: ' + (S.floorSrc || '-'), 20, 445);
+      g.fillStyle = '#8fa6c8'; g.font = '15px system-ui,sans-serif';
+      g.fillText('Stick hand: trigger = switch drill, A/B = trim tip, grip = recalibrate. Other grip held 1 s = EXIT' + (S.exitPct > 0 ? ' ' + Math.round(S.exitPct * 100) + '%' : ''), 20, 467);
+    } else g.fillText('Mouse: move tip, click to stab. Up/Down speed, Left/Right time, T switch drill, R ring, P pause.', 20, 450);
   }
 
   // ---- head + panel placement ----
@@ -451,11 +486,63 @@ function summarize(rs) {
     setRing(a.pos[0], a.pos[1], true);
   }
   function onResult(res) {
-    S.results.push(res); S.last = res; dirty = true;
+    (S.drill === 'target' ? S.tres : S.results).push(res); S.last = res; dirty = true;
     if (res.good) { beep(880, 120); if (S.stickIdx >= 0) buzz(S.stickIdx, 1, 80); }
     else { beep(220, 160); if (S.stickIdx >= 0) buzz(S.stickIdx, 0.35, 160); }
   }
+  const TGT_ANG = [-36, -18, 0, 18, 36], TGT_R = 0.85;
+  function layoutTargets() {
+    const tg = S.tgt, h = getHead(), f = h.f, r = [-f[1], f[0]];
+    tg.base = [h.x, h.z]; tg.pos = [];
+    TGT_ANG.forEach((a, i) => { const c = Math.cos(a * Math.PI / 180), sn = Math.sin(a * Math.PI / 180);
+      const p = [h.x + (f[0] * c + r[0] * sn) * TGT_R, h.z + (f[1] * c + r[1] * sn) * TGT_R]; tg.pos.push(p);
+      tItems[i].model = trans(p[0], S.floorY + tItems[i].tube, p[1]); tItems[i].vis = true; tItems[i].color = T_IDLE; });
+    tg.laid = true; tg.st = 'wait'; tg.wait = 1.5; tg.act = -1; tg.prevH = null;
+    ringItem.vis = false; pathItem.vis = false; placePanel(h);
+  }
+  function toggleDrill() {
+    S.rep = null; ringItem.vis = pathItem.vis = false; S.last = null; S.drill = S.drill === 'pass' ? 'target' : 'pass';
+    tItems.forEach(it => it.vis = false); barItem.vis = false; S.tgt.st = 'off'; S.tgt.laid = false;
+    if (S.drill === 'pass') S.wait = 0.8;
+    beep(600, 80); dirty = true;
+  }
+  function tgtFlash(res, act, bad) {
+    const tg = S.tgt; onResult(res); tg.st = 'flash'; tg.after = 0.9; barItem.vis = false;
+    tItems.forEach(it => it.color = T_IDLE);
+    if (act >= 0) tItems[act].color = res.good ? T_LIT : T_BAD; if (bad >= 0) tItems[bad].color = T_BAD;
+  }
+  function runTargets(dt, t) {
+    if (S.paused) return;
+    const tg = S.tgt, ring = RINGS[S.ringIdx]; if (!tg.laid) layoutTargets();
+    const prev = tg.prevH, px = tg.prevX, pz = tg.prevZ; tg.prevH = t.h; tg.prevX = t.x; tg.prevZ = t.z;
+    if (tg.st === 'wait') {
+      tg.wait -= dt;
+      if (tg.wait <= 0) { let i; do { i = Math.floor(Math.random() * 5); } while (i === tg.last); tg.act = tg.last = i; tg.left = S.tgtTime; tg.el = 0; tg.st = 'live';
+        tItems.forEach((it, k) => it.color = k === i ? T_LIT : T_IDLE); beep(520, 60); dirty = true; }
+    } else if (tg.st === 'live') {
+      tg.left -= dt; tg.el += dt;
+      const frac = Math.max(0, tg.left / S.tgtTime), p = tg.pos[tg.act], bx = p[0] - (tg.base[0] - p[0]) * 0.0, nx = tg.base[0] - p[0], nz = tg.base[1] - p[1], nl = Math.hypot(nx, nz) || 1;
+      const ux = nx / nl, uz = nz / nl, w = 0.2 * frac + 0.001, bp = [p[0] - ux * 0.16, p[1] - uz * 0.16], rx = [-uz, 0, ux];
+      barItem.model = basis([rx[0] * w, 0, rx[2] * w], [0, 1, 0], cross(rx, [0, 1, 0]), [bp[0], S.floorY + 0.002, bp[1]]);
+      barItem.color = frac > 0.4 ? T_LIT : frac > 0.2 ? [1, 0.8, 0.2, 1] : T_BAD; barItem.vis = true;
+      if (Math.floor(tg.left * 10) !== tg.lastTick) { tg.lastTick = Math.floor(tg.left * 10); dirty = true; }
+      if (prev !== null && prev > CONTACT_H && t.h <= CONTACT_H) {
+        const f = (prev - CONTACT_H) / (prev - t.h), c = [px + f * (t.x - px), pz + f * (t.z - pz)];
+        const da = Math.hypot(c[0] - p[0], c[1] - p[1]);
+        let near = -1, nd = 9; tg.pos.forEach((q, k) => { const d = Math.hypot(c[0] - q[0], c[1] - q[1]); if (d < nd) { nd = d; near = k; } });
+        if (da <= 0.16) {
+          const ev = evaluateStab(c, p, [ux, uz], t.axisH, t.lean, ring); ev.kind = 'target'; ev.rt = tg.el; ev.follow = 0;
+          tgtFlash(ev, tg.act, -1);
+        } else if (near !== tg.act && nd <= ring.inner / 2) {
+          tgtFlash({ code: 'wrong', good: false, kind: 'target', rt: tg.el, follow: 0 }, tg.act, near);
+        }
+      } else if (tg.left <= 0) tgtFlash({ code: 'timeout', good: false, kind: 'target', rt: S.tgtTime, follow: 0 }, tg.act, -1);
+    } else if (tg.st === 'flash') {
+      tg.after -= dt; if (tg.after <= 0) { tItems.forEach(it => it.color = T_IDLE); tg.st = 'wait'; tg.wait = 0.5; }
+    }
+  }
   function runReps(dt, tip) {
+    if (S.drill === 'target') return runTargets(dt, tip);
     if (S.paused) return;
     if (!S.rep) { S.wait -= dt; if (S.wait <= 0) startRep(); return; }
     const res = stepRep(S.rep, dt, tip);
@@ -463,7 +550,7 @@ function summarize(rs) {
     if (S.rep.state === 'done') { S.after -= dt; if (S.after <= 0) { S.rep = null; S.wait = 0.5; ringItem.vis = false; return; } }
     setRing(S.rep.pos[0], S.rep.pos[1], true);
   }
-  function hideAll() { ringItem.vis = pathItem.vis = tipItem.vis = stickItem.vis = false; }
+  function hideAll() { ringItem.vis = pathItem.vis = tipItem.vis = stickItem.vis = tipCap.vis = false; tItems.forEach(it => it.vis = false); barItem.vis = false; S.tgt.st = 'off'; S.tgt.laid = false; }
 
   // ---- VR tip tracking ----
   function stickTip() {
@@ -477,15 +564,33 @@ function summarize(rs) {
              axisH: hl > 1e-4 ? [ux / hl, uz / hl] : [0, 1], up: [ux / l, uy / l, uz / l], top: [e[12], e[13], e[14]] };
   }
   function drawStick(t) {
-    tipItem.vis = stickItem.vis = true;
-    tipItem.model = trans(t.x, t.y, t.z); tipItem.color = t.h <= CONTACT_H ? [0.2, 0.83, 0.6, 1] : [1, 0.82, 0.25, 1];
+    tipItem.vis = stickItem.vis = true; tipCap.vis = !S.ar;
+    tipItem.model = trans(t.x, t.y, t.z); S.tipH = t.h;
     const y = t.up, c = cross(y, [0, 0, 1]), x = Math.hypot(c[0], c[1], c[2]) > 1e-3 ? norm(c) : [1, 0, 0], z = cross(x, y);
-    stickItem.model = basis(x, y, z, [t.x, t.y, t.z]);
+    if (S.ar) { stickItem.color = [0.1, 0.95, 1, 1]; tipItem.color = [1, 0.15, 0.15, 1]; stickItem.model = mul(basis(x, y, z, [t.x, t.y, t.z]), scl(0.3, 1, 0.3)); }
+    else { stickItem.color = [0.03, 0.03, 0.035, 1]; tipItem.color = [0.2, 0.83, 0.6, 1]; stickItem.model = tipCap.model = basis(x, y, z, [t.x, t.y, t.z]); }
+  }
+  function applyTrim() { const l = Math.hypot(S.p0[0], S.p0[1], S.p0[2]), k = (l + S.trim) / l; S.p = [S.p0[0] * k, S.p0[1] * k, S.p0[2] * k]; }
+  function finishX(i) {
+    const n = S.calib.samples.length; S.calib.idx = -1; dirty = true;
+    if (n < 15) { S.calib.msg = 'Too short - hold the trigger about 2 s with the tip on the X.'; return; }
+    const fy = refKind === 'local-floor' ? 0 : head.y - S.eye, X = [S.xpos[0], fy, S.xpos[1]], p = [0, 0, 0];
+    for (const s of S.calib.samples) for (let c = 0; c < 3; c++) {
+      let v = 0; for (let r = 0; r < 3; r++) v += s.R[r * 3 + c] * (X[r] - s.t[r]); p[c] += v / n;
+    }
+    let spread = 0;
+    for (const s of S.calib.samples) { let d2 = 0; for (let r = 0; r < 3; r++) { const v = s.R[r * 3] * p[0] + s.R[r * 3 + 1] * p[1] + s.R[r * 3 + 2] * p[2] + s.t[r] - X[r]; d2 += v * v; } spread += Math.sqrt(d2) / n; }
+    const len = Math.hypot(p[0], p[1], p[2]);
+    if (!(len > 0.1 && len < 2.0)) { S.calib.msg = 'Tip came out ' + Math.round(len * 100) + ' cm from the controller. Is the tip on the X?'; return; }
+    S.stickIdx = i; S.p0 = p; S.trim = 0; applyTrim(); S.floorSrc = refKind === 'local-floor' ? 'Quest floor' : 'estimated';
+    S.floorY = fy; setFloor(fy); placeX(); S.mode = 'check'; S.rep = null; beep(660, 120); buzz(i, 0.6, 100);
+    $('msg').textContent = 'X calibration: tip ' + Math.round(len * 100) + ' cm from controller, spread ' + (spread * 1000).toFixed(0) + ' mm.';
   }
   function finishCalib(i) {
+    if (S.ar) return finishX(i);
     const r = pivotCalibrate(S.calib.samples, S.stickLen - S.mountDist); S.calib.idx = -1; dirty = true;
     if (r.err) { S.calib.msg = r.err; return; }
-    S.stickIdx = i; S.p = r.p; S.floorY = r.q[1]; setFloor(S.floorY);
+    S.stickIdx = i; S.p0 = r.p; S.trim = 0; applyTrim(); S.floorSrc = refKind === 'local-floor' ? 'Quest floor' : 'tip'; S.floorY = refKind === 'local-floor' ? 0 : r.q[1]; setFloor(S.floorY);
     S.mode = 'run'; S.rep = null; S.wait = 1.5; S.calib.msg = '';
     beep(660, 120); buzz(i, 0.6, 100);
     $('msg').textContent = r.source === 'fit' ? 'Calibrated. Tip offset ' + (r.len * 100).toFixed(0) + ' cm, fit error ' + r.err_mm.toFixed(1) + ' mm.'
@@ -493,6 +598,7 @@ function summarize(rs) {
     rebuildStick();
   }
   function vrStep(dt) {
+    xItems.forEach(it => it.vis = S.ar && (S.mode === 'calib' || S.mode === 'check'));
     const exitHand = S.mode === 'calib' ? (S.calib.idx < 0 ? 2 : -1) : 1 - S.stickIdx;
     const gripHeld = exitHand === 2 ? (btn(0, 1) || btn(1, 1)) : exitHand >= 0 && btn(exitHand, 1);
     exitHold = gripHeld ? exitHold + dt : 0; S.exitPct = Math.min(1, exitHold / 1.0);
@@ -530,12 +636,36 @@ function summarize(rs) {
       const o = 1 - S.stickIdx;
       if (edge(S.stickIdx, 1)) { S.mode = 'calib'; S.rep = null; hideAll(); dirty = true; }
       else if (edge(S.stickIdx, 3)) { S.mode = 'scale'; S.scale = { pts: [], d: null }; S.rep = null; hideAll(); dirty = true; }
-      if (edge(o, 4)) { S.speedIdx = Math.min(SPEEDS.length - 1, S.speedIdx + 1); dirty = true; }
-      if (edge(o, 5)) { S.speedIdx = Math.max(0, S.speedIdx - 1); dirty = true; }
-      if (edge(o, 0)) { S.ringIdx = (S.ringIdx + 1) % RINGS.length; buildRing(); S.rep = null; S.wait = 0.5; dirty = true; }
+      if (S.drill === 'target') {
+        for (const k of [4, 5]) {
+          const held = btn(o, k); holdT[o][k] = held ? (holdT[o][k] || 0) + dt : 0;
+          if (edge(o, k) || (held && holdT[o][k] > 0.5 && (holdT[o][k] % 0.15) < dt)) { S.tgtTime = Math.max(0.5, Math.min(6, Math.round((S.tgtTime + (k === 4 ? -0.25 : 0.25)) * 100) / 100)); dirty = true; }
+        }
+      } else {
+        if (edge(o, 4)) { S.speedIdx = Math.min(SPEEDS.length - 1, S.speedIdx + 1); dirty = true; }
+        if (edge(o, 5)) { S.speedIdx = Math.max(0, S.speedIdx - 1); dirty = true; }
+      }
+      if (edge(S.stickIdx, 0)) toggleDrill();
+      if (edge(o, 0)) { S.ringIdx = (S.ringIdx + 1) % RINGS.length; buildRing(); S.rep = null; S.wait = 0.5; S.tgt.laid = false; dirty = true; }
       if (edge(o, 3)) { S.paused = !S.paused; dirty = true; }
+      for (const k of [4, 5]) {
+        const held = btn(S.stickIdx, k); holdT[S.stickIdx][k] = held ? (holdT[S.stickIdx][k] || 0) + dt : 0;
+        if (edge(S.stickIdx, k) || (held && holdT[S.stickIdx][k] > 0.5 && (holdT[S.stickIdx][k] % 0.1) < dt)) {
+          S.trim = Math.max(-0.3, Math.min(0.3, S.trim + (k === 4 ? 0.002 : -0.002))); applyTrim(); dirty = true;
+        }
+      }
       const t = stickTip();
       if (t) { drawStick(t); runReps(dt, t); }
+    } else if (S.mode === 'check') {
+      if (edge(S.stickIdx, 1)) { S.mode = 'calib'; hideAll(); dirty = true; }
+      for (const k of [4, 5]) {
+        const held = btn(S.stickIdx, k); holdT[S.stickIdx][k] = held ? (holdT[S.stickIdx][k] || 0) + dt : 0;
+        if (edge(S.stickIdx, k) || (held && holdT[S.stickIdx][k] > 0.5 && (holdT[S.stickIdx][k] % 0.1) < dt)) {
+          S.trim = Math.max(-0.3, Math.min(0.3, S.trim + (k === 4 ? 0.002 : -0.002))); applyTrim(); dirty = true;
+        }
+      }
+      const t = stickTip();
+      if (t) { drawStick(t); S.tipH = t.h; S.xDist = Math.hypot(t.x - S.xpos[0], t.z - S.xpos[1]); dirty = true; }
     } else if (S.mode === 'scale') {
       const t = stickTip(); if (t) drawStick(t);
       if (edge(S.stickIdx, 1)) { S.mode = 'run'; S.wait = 0.8; dirty = true; }
@@ -564,6 +694,9 @@ function summarize(rs) {
     else if (e.key === 'ArrowDown') S.speedIdx = Math.max(0, S.speedIdx - 1);
     else if (e.key === 'r' || e.key === 'R') { S.ringIdx = (S.ringIdx + 1) % RINGS.length; buildRing(); S.rep = null; S.wait = 0.5; }
     else if (e.key === 'p' || e.key === 'P') S.paused = !S.paused;
+    else if (e.key === 't' || e.key === 'T') toggleDrill();
+    else if (e.key === 'ArrowLeft') S.tgtTime = Math.max(0.5, Math.round((S.tgtTime - 0.25) * 100) / 100);
+    else if (e.key === 'ArrowRight') S.tgtTime = Math.min(6, Math.round((S.tgtTime + 0.25) * 100) / 100);
     dirty = true;
   });
   function deskStep(dt) {
@@ -578,6 +711,7 @@ function summarize(rs) {
     if (inXR !== wasPres) {
       wasPres = inXR; S.rep = null; S.wait = 1; S.stickIdx = -1; S.last = null; S.mode = inXR ? 'calib' : 'desk';
       if (!inXR) { S.floorY = 0; setFloor(0); head.x = DESK_HEAD[0]; head.y = DESK_HEAD[1]; head.z = DESK_HEAD[2]; head.f = [0, -1]; }
+      if (inXR) { S.xpos = [head.x + head.f[0] * 0.7, head.z + head.f[1] * 0.7]; placeX(); }
       hideAll(); placePanel(head); dirty = true;
     }
     if (inXR) vrStep(dt); else deskStep(dt);
@@ -615,22 +749,24 @@ function summarize(rs) {
     const dt = Math.min(0.05, lastX ? (time - lastX) / 1000 : 0.0139); lastX = time;
     inXR = true; tick(dt);
     const layer = s.renderState.baseLayer;
+    if (S.ar) gl.clearColor(0, 0, 0, 0); else gl.clearColor(0.043, 0.071, 0.125, 1);
     gl.bindFramebuffer(gl.FRAMEBUFFER, layer.framebuffer); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
     for (const v of pose.views) { const vp = layer.getViewport(v); gl.viewport(vp.x, vp.y, vp.width, vp.height); render(v.projectionMatrix, v.transform.inverse.matrix); }
   }
   let refKind = '', floorGuessed = false, exitHold = 0;
-  async function startVR() {
-    let s = null; const errs = [];
+  async function startVR(kind) {
+    let s = null; const errs = []; const sm = kind === 'ar' ? 'immersive-ar' : 'immersive-vr';
     for (const opts of [{ optionalFeatures: ['local-floor', 'bounded-floor'] }, { optionalFeatures: ['local-floor'] }, {}]) {
-      try { s = await navigator.xr.requestSession('immersive-vr', opts); break; } catch (e) { errs.push(e.message); }
+      try { s = await navigator.xr.requestSession(sm, opts); break; } catch (e) { errs.push(e.message); }
     }
+    S.ar = kind === 'ar';
     if (!s) throw new Error(errs.join(' | '));
     try { if (gl.makeXRCompatible) await gl.makeXRCompatible(); } catch (e) {}
     s.updateRenderState({ baseLayer: new XRWebGLLayer(s, gl) });
     floorGuessed = false;
     try { xrRef = await s.requestReferenceSpace('local-floor'); refKind = 'local-floor'; } catch (e) { xrRef = await s.requestReferenceSpace('local'); refKind = 'local'; }
     xrSession = s; lastX = 0;
-    s.addEventListener('end', () => { xrSession = null; inXR = false; lastT = 0; requestAnimationFrame(deskLoop); });
+    s.addEventListener('end', () => { xrSession = null; inXR = false; S.ar = false; gl.clearColor(0.043, 0.071, 0.125, 1); lastT = 0; requestAnimationFrame(deskLoop); });
     s.requestAnimationFrame(onXRFrame);
   }
   window.__ringstab = S;   // read-only handle used by tests
@@ -646,9 +782,16 @@ function summarize(rs) {
     btnE.textContent = 'Enter VR'; btnE.disabled = false;
     msg.textContent = (ok ? 'Mount a controller on the stick, then enter VR and follow the calibration steps. ' :
       'VR may be blocked. Tap Enter VR to see the exact reason. Mouse practice works meanwhile. ') + '[' + why + ']';
+    const btnA = $('enterar'); let okA = false;
+    try { okA = !!(navigator.xr && await navigator.xr.isSessionSupported('immersive-ar')); } catch (e) {}
+    btnA.disabled = false; btnA.textContent = 'Passthrough check';
+    btnA.onclick = async function () {
+      if (!navigator.xr) { msg.textContent = 'VR is not available on this page. [' + why + ']'; return; }
+      try { beep(1, 1); await startVR('ar'); } catch (e) { msg.textContent = 'Passthrough did not start: ' + e.message + (okA ? '' : ' (this browser says passthrough is not supported)'); }
+    };
     btnE.onclick = async function () {
       if (!navigator.xr) { msg.textContent = 'This browser is not offering VR to this page. VR needs the page opened from an https address or localhost, not a saved file or an app preview. [' + why + ']'; return; }
-      try { beep(1, 1); await startVR(); } catch (e) { msg.textContent = 'Could not start VR: ' + e.message + ' [' + why + ']'; }
+      try { beep(1, 1); await startVR('vr'); } catch (e) { msg.textContent = 'Could not start VR: ' + e.message + ' [' + why + ']'; }
     };
   })();
 })();
