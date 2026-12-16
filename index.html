@@ -50,6 +50,15 @@ function solve(A, b) {
 // Pivot calibration. samples: [{R:[9 row-major], t:[3]}] of the controller pose while the
 // stick tip is held on one spot. Solves R*p + t = q for tip offset p (controller frame)
 // and pivot point q (world).
+// Direction of the stick axis in the controller frame (pointing toward the tip): the stick is swept around vertical,
+// so the axis is the controller-frame direction that points straight down on average.
+function axisDir(samples) {
+  const m = [0, 0, 0];
+  for (const s of samples) for (let c = 0; c < 3; c++) m[c] -= s.R[3 + c];
+  const l = Math.hypot(m[0], m[1], m[2]);
+  if (l < 1e-6 * samples.length) return null;
+  return [m[0] / l, m[1] / l, m[2] / l];
+}
 function pivotCalibrate(samples, expected) {
   if (samples.length < 30) return { err: 'Too short - hold the trigger longer (about 4 s).' };
   const AtA = Array.from({ length: 6 }, () => new Array(6).fill(0));
@@ -85,7 +94,7 @@ function pivotCalibrate(samples, expected) {
     fitLen = len;
     const ok = expected ? Math.abs(len - expected) <= 0.08 : (len > 0.15 && len < 2.0);
     const fe = ok ? meanErr(p, q) : 0;
-    if (ok && (!expected || fe < 20)) return { p, q, len, err_mm: fe, source: 'fit' };
+    if (ok && (!expected || fe < 20)) return { p, q, len, err_mm: fe, source: 'fit', d: axisDir(samples) };
   }
   if (!expected) {
     if (!x) return { err: 'Not enough movement - sweep the stick in a wide cone around the tip.' };
@@ -102,7 +111,7 @@ function pivotCalibrate(samples, expected) {
   const p = [u[0] / l * expected, u[1] / l * expected, u[2] / l * expected];
   const q = [0, 0, 0];
   for (const s of samples) for (let r = 0; r < 3; r++) q[r] += (s.R[r * 3] * p[0] + s.R[r * 3 + 1] * p[1] + s.R[r * 3 + 2] * p[2] + s.t[r]) / samples.length;
-  return { p, q, len: expected, err_mm: meanErr(p, q), source: 'length', fitLen: fitLen };
+  return { p, q, len: expected, err_mm: meanErr(p, q), source: 'length', fitLen: fitLen, d: u.map(v => v / l) };
 }
 
 // tip, ringC: [x,z]. travel: unit [x,z] direction the ring is moving (toward the player).
@@ -361,29 +370,29 @@ function summarize(rs) {
     g.fillStyle = '#e6edf7';
     if (S.mode === 'calib') {
       g.font = '600 30px system-ui,sans-serif'; g.fillText('Calibrate the stick', 20, 110); g.font = '22px system-ui,sans-serif';
-      (S.ar ? ['1. Put the real tip on the yellow X on the floor.', '2. HOLD the trigger on the stick controller ~2 s.', '    Keep the tip on the X.', '3. Release the trigger.']
-        : ['1. Tip on the floor. HOLD the trigger on the stick controller.', '2. Keep the tip planted, move the controller in a wide',
+      (S.ar ? ['1. Put the real tip on the yellow X on the floor.', '2. Hold the stick STRAIGHT UP and DOWN.', '    HOLD the RIGHT trigger ~2 s.', '3. Release the trigger.']
+        : ['1. Tip on the floor. HOLD the RIGHT (stick) trigger.', '2. Keep the tip planted, move the controller in a wide',
        '    circle (stick leaning like an umbrella) for ~4 s.', '3. Release the trigger.']).forEach((t, i) => g.fillText(t, 20, 150 + i * 30));
       g.font = '600 24px system-ui,sans-serif';
       [['Stick length', Math.round(S.stickLen * 100) + ' cm'], ['Controller from grip end', Math.round(S.mountDist * 100) + ' cm'], ['Eye height (sitting ~120)', Math.round(S.eye * 100) + ' cm']].forEach((f, i) => {
         g.fillStyle = S.field === i ? '#34d399' : '#e6edf7'; g.fillText((S.field === i ? '> ' : '  ') + f[0] + ': ' + f[1], 20, 285 + i * 34); });
       g.font = '18px system-ui,sans-serif'; g.fillStyle = '#8fa6c8';
-      g.fillText('A = +1 cm, B = -1 cm (either hand). Thumbstick click = next number.', 20, 398);
+      g.fillText('LEFT hand: A = +1 cm, B = -1 cm. Thumbstick click = next number.', 20, 398);
       g.font = '22px system-ui,sans-serif'; g.fillStyle = S.calib.msg ? '#fbbf24' : '#8fa6c8';
       g.fillText(S.calib.idx >= 0 ? 'Collecting... ' + S.calib.samples.length + ' samples' : (S.calib.msg || 'Waiting for trigger...'), 20, 432);
       g.font = '17px system-ui,sans-serif'; g.fillStyle = '#8fa6c8';
-      g.fillText('Hold either grip 1 s = exit VR.  Grip on the stick hand later = redo this.', 20, 462);
+      g.fillText('RIGHT = stick (its trigger calibrates).  LEFT = controls. LEFT grip held 1 s = exit.', 20, 462);
       return;
     }
     if (S.mode === 'check') {
       g.font = '600 30px system-ui,sans-serif'; g.fillText('Passthrough check', 20, 110); g.font = '22px system-ui,sans-serif';
       ['The cyan line is where the page thinks your stick is.', 'The red dot is where it thinks the tip is.', 'Compare with your real stick and tip.',
-       'A / B on the stick hand: trim tip +/- 2 mm.', 'Tip on the X: red dot should sit on the X.'].forEach((t, i) => g.fillText(t, 20, 160 + i * 34));
+       'LEFT thumbstick up/down: trim tip +/- 2 mm.', 'Tip on the X: red dot should sit on the X.'].forEach((t, i) => g.fillText(t, 20, 160 + i * 34));
       g.fillStyle = '#34d399'; g.font = '600 24px system-ui,sans-serif';
       g.fillText('Trim ' + (S.trim >= 0 ? '+' : '') + Math.round(S.trim * 1000) + ' mm   tip height ' + (S.tipH === undefined ? '-' : Math.round(S.tipH * 1000) + ' mm'), 20, 360);
       g.fillText('Distance from X: ' + (S.xDist === undefined || S.tipH > 0.04 ? '-' : Math.round(S.xDist * 1000) + ' mm'), 20, 396);
       g.font = '17px system-ui,sans-serif'; g.fillStyle = '#8fa6c8';
-      g.fillText('Stick hand grip = redo.  Other hand: hold grip 1 s = exit.', 20, 450);
+      g.fillText('LEFT thumbstick held 1.5 s = redo.  LEFT grip held 1 s = exit.', 20, 450);
       return;
     }
     if (S.mode === 'scale') {
@@ -434,11 +443,11 @@ function summarize(rs) {
     }
     g.font = '16px system-ui,sans-serif';
     if (inXR) {
-      g.fillText(tgtMode ? 'Other hand: A less time, B more time, trigger = ring type, click = pause.' : 'Other hand: A faster, B slower, trigger = ring type, click = pause.', 20, 422);
+      g.fillText(tgtMode ? 'LEFT hand: A less time, B more time, trigger = ring type (hold = scale check).' : 'LEFT hand: A faster, B slower, trigger = ring type (hold = scale check).', 20, 422);
       g.fillStyle = '#34d399'; g.font = '18px system-ui,sans-serif';
       g.fillText('Tip trim ' + (S.trim * 1000 >= 0 ? '+' : '') + Math.round(S.trim * 1000) + ' mm  |  tip height ' + (S.tipH === undefined ? '-' : Math.round(S.tipH * 1000) + ' mm') + '  |  floor: ' + (S.floorSrc || '-'), 20, 445);
       g.fillStyle = '#8fa6c8'; g.font = '15px system-ui,sans-serif';
-      g.fillText('Stick hand: trigger = switch drill, A/B = trim tip, grip = recalibrate. Other grip held 1 s = EXIT' + (S.exitPct > 0 ? ' ' + Math.round(S.exitPct * 100) + '%' : ''), 20, 467);
+      g.fillText('LEFT: grip tap = switch drill, hold 1 s = EXIT. Thumbstick up/down = trim tip, click = pause, hold = recalibrate' + (S.exitPct > 0.4 ? ' EXIT ' + Math.round(S.exitPct * 100) + '%' : ''), 20, 467);
     } else g.fillText('Mouse: move tip, click to stab. Up/Down speed, Left/Right time, T switch drill, R ring, P pause.', 20, 450);
   }
 
@@ -559,9 +568,11 @@ function summarize(rs) {
     const tx = e[0] * p[0] + e[4] * p[1] + e[8] * p[2] + e[12];
     const ty = e[1] * p[0] + e[5] * p[1] + e[9] * p[2] + e[13];
     const tz = e[2] * p[0] + e[6] * p[1] + e[10] * p[2] + e[14];
-    const ux = e[12] - tx, uy = e[13] - ty, uz = e[14] - tz, l = Math.hypot(ux, uy, uz) || 1, hl = Math.hypot(ux, uz);
+    let ux = e[12] - tx, uy = e[13] - ty, uz = e[14] - tz;
+    if (S.d) { const d = S.d; ux = -(d[0] * e[0] + d[1] * e[4] + d[2] * e[8]); uy = -(d[0] * e[1] + d[1] * e[5] + d[2] * e[9]); uz = -(d[0] * e[2] + d[1] * e[6] + d[2] * e[10]); }
+    const l = Math.hypot(ux, uy, uz) || 1, hl = Math.hypot(ux, uz);
     return { x: tx, y: ty, z: tz, h: ty - S.floorY, lean: Math.acos(Math.max(-1, Math.min(1, uy / l))),
-             axisH: hl > 1e-4 ? [ux / hl, uz / hl] : [0, 1], up: [ux / l, uy / l, uz / l], top: [e[12], e[13], e[14]] };
+             axisH: hl > 1e-4 ? [ux / hl, uz / hl] : [0, 1], up: [ux / l, uy / l, uz / l], top: [tx + ux / l * S.stickLen, ty + uy / l * S.stickLen, tz + uz / l * S.stickLen] };
   }
   function drawStick(t) {
     tipItem.vis = stickItem.vis = true; tipCap.vis = !S.ar;
@@ -582,7 +593,7 @@ function summarize(rs) {
     for (const s of S.calib.samples) { let d2 = 0; for (let r = 0; r < 3; r++) { const v = s.R[r * 3] * p[0] + s.R[r * 3 + 1] * p[1] + s.R[r * 3 + 2] * p[2] + s.t[r] - X[r]; d2 += v * v; } spread += Math.sqrt(d2) / n; }
     const len = Math.hypot(p[0], p[1], p[2]);
     if (!(len > 0.1 && len < 2.0)) { S.calib.msg = 'Tip came out ' + Math.round(len * 100) + ' cm from the controller. Is the tip on the X?'; return; }
-    S.stickIdx = i; S.p0 = p; S.trim = 0; applyTrim(); S.floorSrc = refKind === 'local-floor' ? 'Quest floor' : 'estimated';
+    S.stickIdx = STICK; S.d = axisDir(S.calib.samples); S.p0 = p; S.trim = 0; applyTrim(); S.floorSrc = refKind === 'local-floor' ? 'Quest floor' : 'estimated';
     S.floorY = fy; setFloor(fy); placeX(); S.mode = 'check'; S.rep = null; beep(660, 120); buzz(i, 0.6, 100);
     $('msg').textContent = 'X calibration: tip ' + Math.round(len * 100) + ' cm from controller, spread ' + (spread * 1000).toFixed(0) + ' mm.';
   }
@@ -590,52 +601,63 @@ function summarize(rs) {
     if (S.ar) return finishX(i);
     const r = pivotCalibrate(S.calib.samples, S.stickLen - S.mountDist); S.calib.idx = -1; dirty = true;
     if (r.err) { S.calib.msg = r.err; return; }
-    S.stickIdx = i; S.p0 = r.p; S.trim = 0; applyTrim(); S.floorSrc = refKind === 'local-floor' ? 'Quest floor' : 'tip'; S.floorY = refKind === 'local-floor' ? 0 : r.q[1]; setFloor(S.floorY);
+    S.stickIdx = STICK; S.d = r.d || null; S.p0 = r.p; S.trim = 0; applyTrim(); S.floorSrc = refKind === 'local-floor' ? 'Quest floor' : 'tip'; S.floorY = refKind === 'local-floor' ? 0 : r.q[1]; setFloor(S.floorY);
     S.mode = 'run'; S.rep = null; S.wait = 1.5; S.calib.msg = '';
     beep(660, 120); buzz(i, 0.6, 100);
     $('msg').textContent = r.source === 'fit' ? 'Calibrated. Tip offset ' + (r.len * 100).toFixed(0) + ' cm, fit error ' + r.err_mm.toFixed(1) + ' mm.'
       : 'Calibrated using your stick length (' + (r.len * 100).toFixed(0) + ' cm to the tip). The sweep measured ' + (r.fitLen ? (r.fitLen * 100).toFixed(0) + ' cm' : 'nothing usable') + '.';
     rebuildStick();
   }
+  // Fixed roles: RIGHT controller = the stick. LEFT controller = every control.
+  const STICK = 1, LEFT = 0, th = [{}, {}];
+  function tapHold(i, k, hold, dt) {
+    const o = th[i], d = btn(i, k);
+    if (d) { o[k] = (o[k] || 0) + dt; if (o[k] >= hold && !o['f' + k]) { o['f' + k] = true; return 'hold'; } return null; }
+    const t = o[k] || 0, f = o['f' + k]; o[k] = 0; o['f' + k] = false; return t > 0 && !f ? 'tap' : null;
+  }
+  function stickY(i) { const sr = ctrls[i].userData.src, gp = sr && sr.gamepad; return gp && gp.axes && gp.axes.length > 3 ? gp.axes[3] : 0; }
+  function trimStep(dt) {
+    const y = stickY(LEFT), o = th[LEFT];
+    o.tr = Math.abs(y) > 0.7 ? (o.tr || 0) + dt : 0;
+    if (o.tr > 0 && (o.tr === dt || (o.tr > 0.5 && (o.tr % 0.12) < dt))) { S.trim = Math.max(-0.3, Math.min(0.3, S.trim + (y < 0 ? 0.002 : -0.002))); applyTrim(); dirty = true; }
+  }
   function vrStep(dt) {
     xItems.forEach(it => it.vis = S.ar && (S.mode === 'calib' || S.mode === 'check'));
-    const exitHand = S.mode === 'calib' ? (S.calib.idx < 0 ? 2 : -1) : 1 - S.stickIdx;
-    const gripHeld = exitHand === 2 ? (btn(0, 1) || btn(1, 1)) : exitHand >= 0 && btn(exitHand, 1);
+    const gripHeld = btn(LEFT, 1), wasHold = exitHold;
     exitHold = gripHeld ? exitHold + dt : 0; S.exitPct = Math.min(1, exitHold / 1.0);
     if (gripHeld) dirty = true;
+    if (!gripHeld && wasHold > 0 && wasHold < 0.4 && S.mode === 'run') toggleDrill();
     if (exitHold >= 1.0 && xrSession) { exitHold = 0; try { xrSession.end(); } catch (e) {} return; }
     if (S.mode === 'calib') {
       if (S.calib.idx < 0) {
-        for (let i = 0; i < 2; i++) {
-          if (edge(i, 3)) { S.field = (S.field + 1) % 3; dirty = true; }
-          for (const k of [4, 5]) {
-            const held = btn(i, k); holdT[i][k] = held ? (holdT[i][k] || 0) + dt : 0;
-            const fire = edge(i, k) || (held && holdT[i][k] > 0.5 && (holdT[i][k] % 0.12) < dt);
-            if (fire) {
-              const d = k === 4 ? 0.01 : -0.01;
-              if (S.field === 0) S.stickLen = Math.max(0.6, Math.min(1.6, Math.round((S.stickLen + d) * 100) / 100));
-              else if (S.field === 1) S.mountDist = Math.max(0.1, Math.round((S.mountDist + d) * 100) / 100);
-              else { S.eye = Math.max(0.8, Math.min(2.0, Math.round((S.eye + d) * 100) / 100)); if (S.stickIdx < 0 && refKind === 'local') { S.floorY = head.y - S.eye; setFloor(S.floorY); } }
-              S.mountDist = Math.min(S.mountDist, S.stickLen - 0.2); rebuildStick(); dirty = true;
-            }
+        if (edge(LEFT, 3)) { S.field = (S.field + 1) % 3; dirty = true; }
+        for (const k of [4, 5]) {
+          const held = btn(LEFT, k); holdT[LEFT][k] = held ? (holdT[LEFT][k] || 0) + dt : 0;
+          const fire = edge(LEFT, k) || (held && holdT[LEFT][k] > 0.5 && (holdT[LEFT][k] % 0.12) < dt);
+          if (fire) {
+            const d = k === 4 ? 0.01 : -0.01;
+            if (S.field === 0) S.stickLen = Math.max(0.6, Math.min(1.6, Math.round((S.stickLen + d) * 100) / 100));
+            else if (S.field === 1) S.mountDist = Math.max(0.1, Math.round((S.mountDist + d) * 100) / 100);
+            else { S.eye = Math.max(0.8, Math.min(2.0, Math.round((S.eye + d) * 100) / 100)); if (!S.p && refKind === 'local') { S.floorY = head.y - S.eye; setFloor(S.floorY); } }
+            S.mountDist = Math.min(S.mountDist, S.stickLen - 0.2); rebuildStick(); dirty = true;
           }
         }
       }
-      for (let i = 0; i < 2; i++) {
-        const down = btn(i, 0);
-        if (down && S.calib.idx < 0) { S.calib.idx = i; S.calib.samples = []; S.calib.msg = ''; }
-        if (S.calib.idx === i) {
-          if (down) {
-            if (grips[i].visible) { const e = grips[i].matrix.elements;
-              S.calib.samples.push({ R: [e[0], e[4], e[8], e[1], e[5], e[9], e[2], e[6], e[10]], t: [e[12], e[13], e[14]] }); }
-            dirty = true;
-          } else finishCalib(i);
-        }
+      const down = btn(STICK, 0);
+      if (down && S.calib.idx < 0) { S.calib.idx = STICK; S.calib.samples = []; S.calib.msg = ''; }
+      if (S.calib.idx === STICK) {
+        if (down) {
+          if (grips[STICK].visible) { const e = grips[STICK].matrix.elements;
+            S.calib.samples.push({ R: [e[0], e[4], e[8], e[1], e[5], e[9], e[2], e[6], e[10]], t: [e[12], e[13], e[14]] }); }
+          dirty = true;
+        } else finishCalib(STICK);
       }
     } else if (S.mode === 'run') {
-      const o = 1 - S.stickIdx;
-      if (edge(S.stickIdx, 1)) { S.mode = 'calib'; S.rep = null; hideAll(); dirty = true; }
-      else if (edge(S.stickIdx, 3)) { S.mode = 'scale'; S.scale = { pts: [], d: null }; S.rep = null; hideAll(); dirty = true; }
+      const o = LEFT, tp = tapHold(LEFT, 3, 1.5, dt), tr = tapHold(LEFT, 0, 1.5, dt);
+      if (tp === 'hold') { S.mode = 'calib'; S.rep = null; hideAll(); dirty = true; return; }
+      if (tr === 'hold') { S.mode = 'scale'; S.scale = { pts: [], d: null }; S.rep = null; hideAll(); dirty = true; return; }
+      if (tp === 'tap') { S.paused = !S.paused; dirty = true; }
+      if (tr === 'tap') { S.ringIdx = (S.ringIdx + 1) % RINGS.length; buildRing(); S.rep = null; S.wait = 0.5; S.tgt.laid = false; dirty = true; }
       if (S.drill === 'target') {
         for (const k of [4, 5]) {
           const held = btn(o, k); holdT[o][k] = held ? (holdT[o][k] || 0) + dt : 0;
@@ -645,35 +667,22 @@ function summarize(rs) {
         if (edge(o, 4)) { S.speedIdx = Math.min(SPEEDS.length - 1, S.speedIdx + 1); dirty = true; }
         if (edge(o, 5)) { S.speedIdx = Math.max(0, S.speedIdx - 1); dirty = true; }
       }
-      if (edge(S.stickIdx, 0)) toggleDrill();
-      if (edge(o, 0)) { S.ringIdx = (S.ringIdx + 1) % RINGS.length; buildRing(); S.rep = null; S.wait = 0.5; S.tgt.laid = false; dirty = true; }
-      if (edge(o, 3)) { S.paused = !S.paused; dirty = true; }
-      for (const k of [4, 5]) {
-        const held = btn(S.stickIdx, k); holdT[S.stickIdx][k] = held ? (holdT[S.stickIdx][k] || 0) + dt : 0;
-        if (edge(S.stickIdx, k) || (held && holdT[S.stickIdx][k] > 0.5 && (holdT[S.stickIdx][k] % 0.1) < dt)) {
-          S.trim = Math.max(-0.3, Math.min(0.3, S.trim + (k === 4 ? 0.002 : -0.002))); applyTrim(); dirty = true;
-        }
-      }
+      trimStep(dt);
       const t = stickTip();
       if (t) { drawStick(t); runReps(dt, t); }
     } else if (S.mode === 'check') {
-      if (edge(S.stickIdx, 1)) { S.mode = 'calib'; hideAll(); dirty = true; }
-      for (const k of [4, 5]) {
-        const held = btn(S.stickIdx, k); holdT[S.stickIdx][k] = held ? (holdT[S.stickIdx][k] || 0) + dt : 0;
-        if (edge(S.stickIdx, k) || (held && holdT[S.stickIdx][k] > 0.5 && (holdT[S.stickIdx][k] % 0.1) < dt)) {
-          S.trim = Math.max(-0.3, Math.min(0.3, S.trim + (k === 4 ? 0.002 : -0.002))); applyTrim(); dirty = true;
-        }
-      }
+      if (tapHold(LEFT, 3, 1.5, dt) === 'hold') { S.mode = 'calib'; hideAll(); dirty = true; return; }
+      trimStep(dt);
       const t = stickTip();
       if (t) { drawStick(t); S.tipH = t.h; S.xDist = Math.hypot(t.x - S.xpos[0], t.z - S.xpos[1]); dirty = true; }
     } else if (S.mode === 'scale') {
       const t = stickTip(); if (t) drawStick(t);
-      if (edge(S.stickIdx, 1)) { S.mode = 'run'; S.wait = 0.8; dirty = true; }
-      else if (t && edge(S.stickIdx, 0)) {
+      if (tapHold(LEFT, 3, 9, dt) === 'tap') { S.mode = 'run'; S.wait = 0.8; dirty = true; }
+      else if (t && edge(STICK, 0)) {
         const sc = S.scale; if (sc.pts.length >= 2) { sc.pts = []; sc.d = null; }
         sc.pts.push([t.x, t.y, t.z]);
         if (sc.pts.length === 2) { const a = sc.pts[0], b = sc.pts[1]; sc.d = Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]); }
-        beep(520, 60); buzz(S.stickIdx, 0.4, 50); dirty = true;
+        beep(520, 60); buzz(STICK, 0.4, 50); dirty = true;
       }
     }
     for (let i = 0; i < 2; i++) for (let k = 0; k < 6; k++) prevB[i][k] = btn(i, k);
@@ -709,7 +718,7 @@ function summarize(rs) {
   let wasPres = false;
   function tick(dt) {
     if (inXR !== wasPres) {
-      wasPres = inXR; S.rep = null; S.wait = 1; S.stickIdx = -1; S.last = null; S.mode = inXR ? 'calib' : 'desk';
+      wasPres = inXR; if (inXR) { S.p = null; S.d = null; } S.rep = null; S.wait = 1; S.stickIdx = -1; S.last = null; S.mode = inXR ? 'calib' : 'desk';
       if (!inXR) { S.floorY = 0; setFloor(0); head.x = DESK_HEAD[0]; head.y = DESK_HEAD[1]; head.z = DESK_HEAD[2]; head.f = [0, -1]; }
       if (inXR) { S.xpos = [head.x + head.f[0] * 0.7, head.z + head.f[1] * 0.7]; placeX(); }
       hideAll(); placePanel(head); dirty = true;
